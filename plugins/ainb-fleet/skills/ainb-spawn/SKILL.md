@@ -40,10 +40,13 @@ ainb run \
   -p "$(cat /tmp/task-101.md)"
 ```
 
-Fresh session off a local repo root (a checkout you must reuse, e.g. a branch
-that only exists on this box). The new worktree is cut from a branch, so
-uncommitted changes in that checkout are NOT copied into it: commit them first,
-or run the agent in the worktree that holds them (shape 3):
+Fresh session off a local repo root. `ainb run` passes no base, so the new
+branch is cut from that repo's LOCAL default branch: `main`, else `master`, else
+the checked-out branch only when neither exists. It is never cut from whatever
+branch you have checked out. Commits on a feature branch and uncommitted work are
+therefore NOT carried into the new worktree. For work that exists only on this
+box (e.g. an unpushed branch, uncommitted edits), run the agent in the worktree
+that already holds it (shape 3) instead:
 
 ```bash
 ainb run \
@@ -71,7 +74,7 @@ test -f "$P/.git" && echo "worktree: pass bare" || echo "repo root: add --worktr
 
 Accepts a GitHub `owner/repo` shorthand, which becomes
 `https://github.com/owner/repo.git`, or an `https://` or SSH
-(`git@host:owner/repo`) URL, taken as given. ainb keeps ONE shared clone per repo
+(`git@host:owner/repo`) URL, used as the clone URL. ainb keeps ONE shared clone per repo
 at `~/.agents-in-a-box/repos/<host>/<owner>/<repo>`, the same root the TUI
 clones into, and adds a real git worktree off it per session:
 
@@ -93,9 +96,10 @@ The clone happens once. A later run tries a fetch first, but a failed fetch only
 logs a warning and the run carries on with whatever is cached. A fetch does NOT
 mean a fresh base: see the first trap below.
 
-`git clone` into `/tmp` and passing that as `--repo` gives the same repo a second
-on-disk root that ainb does not manage, nothing prunes it, and the workspace list keys its
-groups on the source repo path, so it renders as two identically-named rows.
+`git clone` into `/tmp` and passing that as `--repo` gives the same repo a
+second on-disk root that ainb does not manage. Nothing prunes it, and the
+workspace list keys its groups on the source repo path, so it renders as two
+identically-named rows.
 
 Five traps:
 
@@ -103,20 +107,28 @@ Five traps:
   so the new branch is cut from the cache's LOCAL default branch (`main`, else
   `master`, else the cache's HEAD). `git fetch --all --prune` only moves
   `origin/*`; it never advances that local branch. A cold clone is current, but
-  every spawn after the first starts at whatever commit local `main` had when the
-  cache was cloned. Plain git reproduces it: after upstream moved on, a
-  worktree cut from local `main` sat 1 commit behind `origin/HEAD`. Check with
-  the path `ainb run` prints as `Created worktree at:` (`$WT`); non-zero means
-  behind:
+  every spawn after the first starts at whatever commit that local branch had
+  when the cache was cloned. Plain git reproduces it: after upstream moved on, a
+  worktree cut from local `main` sat 1 commit behind the remote default branch.
+  Do not trust the cache's `origin/HEAD` for the comparison: it is a symref set
+  at clone time, and after an upstream default-branch rename it dangles or points
+  at the old name. Ask the remote which branch is its HEAD instead, then compare
+  against that branch's tracking ref. `$WT` is the path `ainb run` prints as
+  `Created worktree at:`; non-zero means behind:
 
   ```bash
-  git -C "$WT" rev-list --count HEAD..origin/HEAD
+  cd "$WT"
+  DEF=$(git ls-remote --symref origin HEAD | awk '/^ref:/{sub("refs/heads/","",$2); print $2}')
+  git fetch origin --prune
+  git rev-list --count HEAD..origin/"$DEF"
   ```
 
-  Choose a current base by making the first line of the task prompt
-  `git fetch origin --prune && git rebase origin/HEAD`, since the agent starts
-  working as soon as `ainb run` returns. `origin/HEAD` is current only if the
-  fetch succeeded, hence the explicit fetch.
+  Choose a current base by making the first line of the task prompt run the same
+  resolution and then `git rebase origin/"$DEF"`, since the agent starts working
+  as soon as `ainb run` returns. The explicit fetch matters: ainb's own fetch
+  failure is only a warning, and the rebase target is only as fresh as that
+  fetch. If `DEF` comes back empty (remote unreachable), stop rather than
+  rebase.
 - **`--remote-repo` alone does not isolate.** Without `--worktree` or
   `--create-branch` the agent runs in the shared cache checkout itself, the one
   clone every session on that repo shares. ainb prints a no-isolation warning on
