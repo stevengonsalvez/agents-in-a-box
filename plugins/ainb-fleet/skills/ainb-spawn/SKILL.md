@@ -40,8 +40,10 @@ ainb run \
   -p "$(cat /tmp/task-101.md)"
 ```
 
-Fresh session off a local repo root (a checkout you must reuse: uncommitted work,
-or a branch that only exists on this box):
+Fresh session off a local repo root (a checkout you must reuse, e.g. a branch
+that only exists on this box). The new worktree is cut from a branch, so
+uncommitted changes in that checkout are NOT copied into it: commit them first,
+or run the agent in the worktree that holds them (shape 3):
 
 ```bash
 ainb run \
@@ -67,8 +69,9 @@ test -f "$P/.git" && echo "worktree: pass bare" || echo "repo root: add --worktr
 
 ## `--remote-repo`, and why it beats cloning yourself
 
-`owner/repo` becomes `https://github.com/owner/repo.git`; an `https://` or
-`git@host:owner/repo` URL is taken as given. ainb keeps ONE shared clone per repo
+Accepts a GitHub `owner/repo` shorthand, which becomes
+`https://github.com/owner/repo.git`, or an `https://` or SSH
+(`git@host:owner/repo`) URL, taken as given. ainb keeps ONE shared clone per repo
 at `~/.agents-in-a-box/repos/<host>/<owner>/<repo>`, the same root the TUI
 clones into, and adds a real git worktree off it per session:
 
@@ -83,21 +86,46 @@ clones into, and adds a real git worktree off it per session:
 └────────────────────────────────────────┘─────────▶│ clone       │
         │                                           └─────────────┘
         ▼  git worktree add
-~/.agents-in-a-box/worktrees/by-name/<workspace>--<branch>--<shortid>
+~/.agents-in-a-box/worktrees/by-name/<repo>--<branch>--<shortid>
 ```
 
-So the transfer happens once and every later run is a fetch. `git clone` into
-`/tmp` and passing that as `--repo` gives the same repo a second on-disk root
-that ainb does not manage, nothing prunes it, and the workspace list keys its
+The clone happens once. A later run tries a fetch first, but a failed fetch only
+logs a warning and the run carries on with whatever is cached. A fetch does NOT
+mean a fresh base: see the first trap below.
+
+`git clone` into `/tmp` and passing that as `--repo` gives the same repo a second
+on-disk root that ainb does not manage, nothing prunes it, and the workspace list keys its
 groups on the source repo path, so it renders as two identically-named rows.
 
-Three traps:
+Five traps:
 
+- **A warm cache cuts the branch from a stale base.** `ainb run` passes no base,
+  so the new branch is cut from the cache's LOCAL default branch (`main`, else
+  `master`, else the cache's HEAD). `git fetch --all --prune` only moves
+  `origin/*`; it never advances that local branch. A cold clone is current, but
+  every spawn after the first starts at whatever commit local `main` had when the
+  cache was cloned. Plain git reproduces it: after upstream moved on, a
+  worktree cut from local `main` sat 1 commit behind `origin/HEAD`. Check with
+  the path `ainb run` prints as `Created worktree at:` (`$WT`); non-zero means
+  behind:
+
+  ```bash
+  git -C "$WT" rev-list --count HEAD..origin/HEAD
+  ```
+
+  Choose a current base by making the first line of the task prompt
+  `git fetch origin --prune && git rebase origin/HEAD`, since the agent starts
+  working as soon as `ainb run` returns. `origin/HEAD` is current only if the
+  fetch succeeded, hence the explicit fetch.
+- **`--remote-repo` alone does not isolate.** Without `--worktree` or
+  `--create-branch` the agent runs in the shared cache checkout itself, the one
+  clone every session on that repo shares. ainb prints a no-isolation warning on
+  stderr and spawns anyway. Always pass `--worktree --create-branch <branch>`.
 - **`--repo` wins.** Pass both and `--remote-repo` is ignored silently, no
   warning. Pass one.
-- **A local path is refused, by design:** `--remote-repo needs a remote:
-  owner/repo, an https:// URL, or git@host:owner/repo. Use --repo for a local
-  checkout.` Path-traversal values are refused too.
+- **A local path is refused, by design.** The error starts
+  `--remote-repo needs a remote` and ends `Use --repo for a local checkout.`
+  followed by `Got: <your value>`. Path-traversal values are refused too.
 - **Owner case forks the clone root.** The path is owner-scoped, so `a/tools` and
   `b/tools` no longer collide, but `Owner/repo` and `owner/repo` clone twice into
   two roots that then render as two workspace rows. Match the case in
@@ -107,7 +135,7 @@ Three traps:
 
 | Flag | Why |
 |---|---|
-| `--remote-repo <owner/repo>` | Preferred source. Clones once into `~/.agents-in-a-box/repos/<host>/<owner>/<repo>`, fetches after. Takes `owner/repo` or a URL, never a path. |
+| `--remote-repo <owner/repo>` | Preferred source. Clones once into `~/.agents-in-a-box/repos/<host>/<owner>/<repo>`, fetches after (the base can still be stale, see traps). Takes GitHub `owner/repo` shorthand or an `https://` or SSH URL, never a path. |
 | `--repo <abs-path>` | A local checkout you must reuse: repo root, or an existing task worktree. Absolute, always. |
 | `--create-branch <branch>` | Implies `--worktree` and names the branch. Prefer over bare `--worktree`, which invents `ainb/session-<shortid>`. |
 | `--worktree` | Isolation. Lands at `~/.agents-in-a-box/worktrees/by-name/<repo>--<branch>--<shortid>`. |
@@ -141,7 +169,7 @@ two different ways, and only one of them is loud.
 
 | Trap | What happens | Do instead |
 |---|---|---|
-| `--repo <repo-root>` with no `--worktree` / `--create-branch` | Agent runs in the repo's own working tree; two agents stomp each other. The TUI used to render that row as `(broken)`; it now names it after the owning repo, so nothing in `ainb list` flags the mistake. | Add `--worktree --create-branch <branch>` |
+| `--repo <repo-root>` or `--remote-repo` with no `--worktree` / `--create-branch` | Agent runs in the repo's own working tree (for `--remote-repo`, the shared cache checkout); two agents stomp each other. The TUI used to render that row as `(broken)`; it now names it after the owning repo, so nothing in `ainb list` flags the mistake. | Add `--worktree --create-branch <branch>` |
 | `--parent ""` (quoted, empty or whitespace-only) | Accepted by the parser, then trimmed and dropped by `ainb run`. The child spawns UNPARENTED, no warning, and its completions never reach your inbox. | `${MY_ID:+--parent "$MY_ID"}` so an empty id emits no flag |
 | `--parent $MY_ID` unquoted with `MY_ID` unset (e.g. `"$AINB_SESSION_ID"`, which ainb never exports) | The token vanishes before clap sees it, so clap consumes the NEXT token as the parent id. Next token starts with `-`, or `--parent` was last: clap aborts with `error: a value is required for '--parent <PARENT>'`, exit 2, nothing spawns. Next token is a bare word (path, branch): clap swallows it as the parent id and the flag it belonged to is lost, corrupting the spawn. | Resolve `MY_ID` from the tmux name (above), then `${MY_ID:+--parent "$MY_ID"}` |
 | `ainb kill <id>` / `ainb git cleanup` without `--force` | Both prompt `[y/N]` on stdin with no tty check. From a tool call the read returns empty, they print `Cancelled.` and exit 0, so the session leaks while you believe it is gone. | Always `--force` |
