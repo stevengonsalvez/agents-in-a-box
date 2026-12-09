@@ -42,16 +42,16 @@ ainb run \
 
 Fresh session off a local repo root. `ainb run` passes no base, so the new
 branch is cut from that repo's LOCAL default branch: `main`, else `master`. Only
-when neither exists does it fall back to the checked-out branch, and then as a
-fallback, never because that branch is checked out. Commits on a feature branch
-and uncommitted work are therefore NOT carried into the new worktree. For work
+when neither `main` nor `master` exists does it use the checked-out branch, as a
+last resort. Commits on a feature branch and uncommitted work are therefore NOT carried into the new worktree. For work
 that exists only on this box (e.g. an unpushed branch, uncommitted edits), run
 the agent in the worktree that already holds it (shape 3) instead.
 
 One exception to the base rule: if `--create-branch` names a LOCAL branch that
 already exists, ainb reuses it as-is. No new branch is cut and nothing is
 re-based on the default branch, so the worktree starts wherever that branch
-already is.
+already is. That branch must not be checked out in another worktree: git
+refuses with `'<branch>' is already used by worktree at <path>`.
 
 ```bash
 ainb run \
@@ -110,8 +110,9 @@ Five traps:
 
 - **A warm cache cuts the branch from a stale base.** `ainb run` passes no base,
   so the new branch is cut from the cache's LOCAL default branch (`main`, else
-  `master`, else the cache's checked-out branch if neither exists). `git fetch --all --prune` only moves
-  `origin/*`; it never advances that local branch. A cold clone is current, but
+  `master`, else the cache's checked-out branch if neither exists).
+  `git fetch --all --prune` only moves `origin/*`; it never advances that local
+  branch. A cold clone is current, but
   every spawn after the first starts at whatever commit that local branch had
   when the cache was cloned. Plain git reproduces it: after upstream moved on, a
   worktree cut from local `main` sat 1 commit behind the remote default branch.
@@ -121,18 +122,21 @@ Five traps:
   against that branch's tracking ref. Run this one line in the worktree (`$WT`
   is the path `ainb run` prints as `Created worktree at:`). Each step is chained
   with `&&`, so an unreachable remote, an empty `DEF`, or a failed fetch stops
-  it before anything moves. It prints how many commits the branch is behind, then
-  moves it to the fetched tip:
+  it before anything moves. It prints how many commits the branch is behind,
+  checks the branch is an ancestor of the fetched tip, then moves it there:
 
   ```bash
-  DEF=$(git ls-remote --symref origin HEAD | awk '/^ref:/{sub("refs/heads/","",$2); print $2}') && [ -n "$DEF" ] && git fetch origin --prune && git rev-list --count HEAD..origin/"$DEF" && git merge --ff-only origin/"$DEF"
+  DEF=$(git ls-remote --symref origin HEAD | awk '/^ref:/{sub("refs/heads/","",$2); print $2}') && [ -n "$DEF" ] && git fetch origin --prune && git rev-list --count HEAD..origin/"$DEF" && git merge-base --is-ancestor HEAD origin/"$DEF" && git merge --ff-only origin/"$DEF"
   ```
 
   Make it the first line of the task prompt, since the agent starts working as
-  soon as `ainb run` returns. `--ff-only` is the guard that no task commits exist
-  yet: on a fresh branch it just advances to the tip, and if the branch holds
-  any commit the remote lacks it refuses instead of discarding or replaying
-  them. Drop the final `&&` clause to check without moving.
+  soon as `ainb run` returns. The ancestry check is the guard that no task
+  commits exist yet. Tested in plain git: equal to the tip or behind it exits 0
+  (the branch advances to the tip); AHEAD of the tip or diverged from it exits 1
+  and leaves the branch alone. Without the check, a branch ahead of the tip would
+  pass `--ff-only` as a silent no-op. **If it refuses (non-zero exit), stop and
+  report; do not reset.** Drop the last two `&&` clauses to check without
+  moving.
 - **`--remote-repo` alone does not isolate.** Without `--worktree` or
   `--create-branch` the agent runs in the shared cache checkout itself, the one
   clone every session on that repo shares. ainb prints a no-isolation warning on
