@@ -41,12 +41,17 @@ ainb run \
 ```
 
 Fresh session off a local repo root. `ainb run` passes no base, so the new
-branch is cut from that repo's LOCAL default branch: `main`, else `master`, else
-the checked-out branch only when neither exists. It is never cut from whatever
-branch you have checked out. Commits on a feature branch and uncommitted work are
-therefore NOT carried into the new worktree. For work that exists only on this
-box (e.g. an unpushed branch, uncommitted edits), run the agent in the worktree
-that already holds it (shape 3) instead:
+branch is cut from that repo's LOCAL default branch: `main`, else `master`. Only
+when neither exists does it fall back to the checked-out branch, and then as a
+fallback, never because that branch is checked out. Commits on a feature branch
+and uncommitted work are therefore NOT carried into the new worktree. For work
+that exists only on this box (e.g. an unpushed branch, uncommitted edits), run
+the agent in the worktree that already holds it (shape 3) instead.
+
+One exception to the base rule: if `--create-branch` names a LOCAL branch that
+already exists, ainb reuses it as-is. No new branch is cut and nothing is
+re-based on the default branch, so the worktree starts wherever that branch
+already is.
 
 ```bash
 ainb run \
@@ -105,7 +110,7 @@ Five traps:
 
 - **A warm cache cuts the branch from a stale base.** `ainb run` passes no base,
   so the new branch is cut from the cache's LOCAL default branch (`main`, else
-  `master`, else the cache's HEAD). `git fetch --all --prune` only moves
+  `master`, else the cache's checked-out branch if neither exists). `git fetch --all --prune` only moves
   `origin/*`; it never advances that local branch. A cold clone is current, but
   every spawn after the first starts at whatever commit that local branch had
   when the cache was cloned. Plain git reproduces it: after upstream moved on, a
@@ -113,22 +118,21 @@ Five traps:
   Do not trust the cache's `origin/HEAD` for the comparison: it is a symref set
   at clone time, and after an upstream default-branch rename it dangles or points
   at the old name. Ask the remote which branch is its HEAD instead, then compare
-  against that branch's tracking ref. `$WT` is the path `ainb run` prints as
-  `Created worktree at:`; non-zero means behind:
+  against that branch's tracking ref. Run this one line in the worktree (`$WT`
+  is the path `ainb run` prints as `Created worktree at:`). Each step is chained
+  with `&&`, so an unreachable remote, an empty `DEF`, or a failed fetch stops
+  it before anything moves. It prints how many commits the branch is behind, then
+  moves it to the fetched tip:
 
   ```bash
-  cd "$WT"
-  DEF=$(git ls-remote --symref origin HEAD | awk '/^ref:/{sub("refs/heads/","",$2); print $2}')
-  git fetch origin --prune
-  git rev-list --count HEAD..origin/"$DEF"
+  DEF=$(git ls-remote --symref origin HEAD | awk '/^ref:/{sub("refs/heads/","",$2); print $2}') && [ -n "$DEF" ] && git fetch origin --prune && git rev-list --count HEAD..origin/"$DEF" && git merge --ff-only origin/"$DEF"
   ```
 
-  Choose a current base by making the first line of the task prompt run the same
-  resolution and then `git rebase origin/"$DEF"`, since the agent starts working
-  as soon as `ainb run` returns. The explicit fetch matters: ainb's own fetch
-  failure is only a warning, and the rebase target is only as fresh as that
-  fetch. If `DEF` comes back empty (remote unreachable), stop rather than
-  rebase.
+  Make it the first line of the task prompt, since the agent starts working as
+  soon as `ainb run` returns. `--ff-only` is the guard that no task commits exist
+  yet: on a fresh branch it just advances to the tip, and if the branch holds
+  any commit the remote lacks it refuses instead of discarding or replaying
+  them. Drop the final `&&` clause to check without moving.
 - **`--remote-repo` alone does not isolate.** Without `--worktree` or
   `--create-branch` the agent runs in the shared cache checkout itself, the one
   clone every session on that repo shares. ainb prints a no-isolation warning on
